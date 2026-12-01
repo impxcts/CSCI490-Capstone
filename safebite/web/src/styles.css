@@ -1,14 +1,60 @@
-/* All the styles. Colors match the phone app. */
+/* All the styles. Colors match the phone app.
+   Dark mode: every color is a variable up here. If your phone or computer is
+   set to dark mode, the second list swaps in darker values. Nothing else changes. */
 
 :root {
-  --dark-teal: #013a40;
-  --teal: #028090;
-  --mint: #02c39a;
-  --background: #f4faf9;
+  color-scheme: light dark; /* lets the browser darken inputs and scrollbars too */
+
+  --dark-teal: #013a40; /* text on the white "Turn on camera" button */
+  --panel: #013a40; /* the camera box */
+  --button: #0071e3; /* filled buttons and picked chips (the blue phones use) */
+  --button-text: #ffffff; /* text on those */
+  --mint: #02c39a; /* the scan frame */
+  --background: #f4faf9; /* behind every screen */
+  --surface: #ffffff; /* cards, inputs, the tab bar */
   --text: #0b2b2e;
-  --muted: #4c6b6e;
+  --muted: #4c6b6e; /* hints and timestamps */
+  --heading: #013a40;
+  --accent: #0066cc; /* links, outlined buttons, the active tab */
   --border: #d6e7e5;
-  --red: #b42318;
+  --red: #b42318; /* error text */
+  --error-background: #fdecea;
+  --danger-button: #b42318; /* "Delete forever" (white text on it) */
+
+  /* verdicts: text color + background */
+  --avoid-text: #b42318;
+  --avoid-background: #fee4e2;
+  --caution-text: #93370d;
+  --caution-background: #fef0c7;
+  --safe-text: #067647;
+  --safe-background: #dcfae6;
+  --unchecked-text: #4c6b6e;
+  --unchecked-background: #e6f2f1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #121212; /* the near-black grey phones use in dark mode */
+    --surface: #1e1e1e; /* cards sit a bit lighter than the background */
+    --text: #ececec;
+    --muted: #a1a1a6;
+    --heading: #ececec;
+    --accent: #4da3ff; /* lighter blue, easier to read on dark */
+    --border: #38383a;
+    --red: #ffb4ab;
+    --error-background: #3a1714;
+    --panel: #2c2c2e; /* camera box goes grey too */
+
+    /* bright text on deep backgrounds */
+    --avoid-text: #fda29b;
+    --avoid-background: #3b1512;
+    --caution-text: #fec84b;
+    --caution-background: #3a2a06;
+    --safe-text: #75e0a7;
+    --safe-background: #0e3321;
+    --unchecked-text: #a1a1a6;
+    --unchecked-background: #2c2c2e;
+  }
 }
 
 * {
@@ -26,6 +72,7 @@ body {
 button,
 input {
   font: inherit;
+  color: inherit;
 }
 
 button {
@@ -39,7 +86,7 @@ h3 {
 }
 
 h1 {
-  color: var(--dark-teal);
+  color: var(--heading);
 }
 
 ul {
@@ -52,6 +99,7 @@ input {
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
+  background: var(--surface);
   font-size: 16px; /* 16px stops iPhones from zooming in */
 }
 
@@ -77,7 +125,7 @@ input {
 }
 
 .card {
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 14px;
@@ -107,15 +155,15 @@ input {
   padding: 14px;
   border: none;
   border-radius: 12px;
-  background: var(--teal);
-  color: white;
+  background: var(--button);
+  color: var(--button-text);
   font-weight: bold;
 }
 
 .button.outline {
-  background: white;
-  color: var(--teal);
-  border: 2px solid var(--teal);
+  background: var(--surface);
+  color: var(--accent);
+  border: 2px solid var(--accent);
 }
 
 .button.light {
@@ -133,7 +181,7 @@ input {
 .link {
   background: none;
   border: none;
-  color: var(--teal);
+  color: var(--accent);
   font-weight: bold;
   padding: 8px 0;
 }
@@ -194,7 +242,7 @@ input {
   width: 100%;
   max-width: 480px;
   display: flex;
-  background: white;
+  background: var(--surface);
   border-top: 1px solid var(--border);
 }
 
@@ -207,7 +255,7 @@ input {
 }
 
 .tab.active {
-  color: var(--teal);
+  color: var(--accent);
   font-weight: bold;
 }
 
@@ -216,7 +264,7 @@ input {
 .panel {
   position: relative;
   height: 420px;
-  background: var(--dark-teal);
+  background: var(--panel);
   color: white;
   border-radius: 18px;
   display: flex;
@@ -287,7 +335,7 @@ details {
 }
 
 summary {
-  color: var(--teal);
+  color: var(--accent);
   font-weight: bold;
   cursor: pointer;
 }
@@ -303,23 +351,23 @@ summary {
 }
 
 .avoid {
-  background: #fee4e2;
-  color: #b42318;
+  background: var(--avoid-background);
+  color: var(--avoid-text);
 }
 
 .caution {
-  background: #fef0c7;
-  color: #93370d;
+  background: var(--caution-background);
+  color: var(--caution-text);
 }
 
 .safe {
-  background: #dcfae6;
-  color: #067647;
+  background: var(--safe-background);
+  color: var(--safe-text);
 }
 
 .unchecked {
-  background: #e6f2f1;
-  color: #4c6b6e;
+  background: var(--unchecked-background);
+  color: var(--unchecked-text);
 }
 
 /* ---------- profile chips ---------- */
@@ -335,11 +383,42 @@ summary {
   padding: 8px 14px;
   border: 1.5px solid var(--border);
   border-radius: 99px;
-  background: white;
+  background: var(--surface);
 }
 
 .chip.on {
-  background: var(--teal);
-  border-color: var(--teal);
-  color: white;
+  background: var(--button);
+  border-color: var(--button);
+  color: var(--button-text);
+}
+
+/* ---------- delete account ---------- */
+
+.delete-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--error-background);
+  color: var(--red);
+}
+
+.delete-box p {
+  margin: 0;
+}
+
+.delete-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.button.delete-forever {
+  background: var(--danger-button);
+}
+
+/* log out and delete account on their own lines */
+.card .link.danger {
+  display: block;
 }
