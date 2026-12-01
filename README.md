@@ -1,4 +1,3 @@
-# CSCI490-Capstone
 # SafeBite
 
 SafeBite is a mobile app I'm building for my capstone project. The idea is
