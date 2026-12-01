@@ -795,27 +795,6 @@ every preset.
 
 ---
 
-## Use of AI tools
-
-I used AI tools, including **Anthropic's Claude Opus** and **OpenAI's
-models**, to build quick prototypes and test ideas before committing to
-changes in the actual project. The starter prototype in this repo (login,
-scanner, and scan history), the midterm MVP features (ingredient lookup,
-health profile, match and flag, and the new screens), and the changes from my
-code review (safer swaps, migrations, and the cleanup), the web version, and
-the security work were built with AI help.
-I'm setting them up, reading through them, and testing them myself.
-
-I also used AI to compare technical options (like SQLite vs PostgreSQL), check
-that the technical claims in my proposal were accurate, and help draft my
-proposal, pitch deck, poster, and this README.
-
-The decisions about what to keep, change, or drop are mine, and I'm
-responsible for understanding and testing everything that goes into the
-final project.
-
----
-
 ## Credits
 
 - **Author:** Jesse Ortiz
