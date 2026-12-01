@@ -1,0 +1,26 @@
+# .gitignore - files git should never upload to GitHub
+
+# secrets: never upload these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+
+# Node / Expo
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Mac junk
+.DS_Store
