@@ -85,9 +85,20 @@ The main differences I ran into:
 - **Camera:** Expo has `expo-camera`. On the web I used a library called
   ZXing to read barcodes from the video.
 - **Login:** the phone keeps your login in its secure keychain. The website
-  just uses `localStorage`, which is fine for testing but not for a real launch.
+  uses a cookie Flask sets that JavaScript can't read, plus CSRF protection
+  (see SECURITY.md).
 - **Finding the backend:** no IP addresses to mess with. Vite passes
   anything starting with `/api` along to Flask.
+
+## Trying the locked-down version
+
+`npm run dev` is for working on the code. To try it the way it'd run for real,
+with the strict security policy on:
+```bash
+npm run build
+npm run preview
+```
+Then go to **http://localhost:4173**.
 
 ## Stuff that's not great yet
 

@@ -1,98 +1,132 @@
 """
-app.py - All the API routes for SafeBite.
+app.py - SafeBite's API. The phone app talks to these routes.
 
-The phone app sends requests here, and these routes read and write the
-database. To start the server, run:  python app.py
+Start it with:  python app.py
+Security rules live in security.py. Secrets live in .env (never in code).
 """
 
+import logging
 import os
-import re
+import secrets
 from datetime import timedelta
 from functools import wraps
 
 from dotenv import load_dotenv
-from flask import Blueprint, Flask, jsonify, request
+from flask import Blueprint, Flask, current_app, jsonify, request
 from flask_jwt_extended import (
     JWTManager,
     create_access_token,
     get_jwt_identity,
     jwt_required,
+    set_access_cookies,
+    unset_jwt_cookies,
 )
 from flask_migrate import Migrate, stamp, upgrade
 from sqlalchemy import inspect
+from sqlalchemy.exc import IntegrityError
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
 
+import security
 from models import Product, Scan, Trigger, User, database
 from services import food_lookup, matching
 from services.food_lookup import get_product
 
-# load the settings from the .env file (database address, secret key, etc.)
+# pull secrets (secret key, database password) from .env into the environment
 load_dotenv()
 
-# quick check that an email looks like name@something.com
-EMAIL_FORMAT_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+RECENT_SCANS_LIMIT = 20  # scans shown in History
+LOGIN_TOKEN_LIFETIME = timedelta(days=7)  # how long a login lasts
+DEFAULT_PORT = 5001  # Macs use 5000 for AirPlay
+MAX_SWAPS = 3  # safer swaps to suggest
+MAX_SWAP_CATEGORIES_TO_TRY = 2  # most specific category, then one step up
 
-MIN_PASSWORD_LENGTH = 8
-MAX_BARCODE_LENGTH = 128  # real barcodes are way shorter, this just blocks junk
-MAX_BARCODE_TYPE_LENGTH = 32
-RECENT_SCANS_LIMIT = 20  # how many scans the history shows
-LOGIN_TOKEN_LIFETIME = timedelta(days=7)  # how long you stay logged in
-DEFAULT_PORT = 5001  # not 5000, because Macs use that one for AirPlay
-MAX_SWAPS = 3  # how many safer swaps to suggest
-MAX_SWAP_CATEGORIES_TO_TRY = 2  # the product's most specific category, then one step up
+# rate limits: (attempts, seconds)
+FAILED_LOGINS_PER_ACCOUNT = (5, 15 * 60)  # wrong passwords for one email
+LOGINS_PER_DEVICE = (30, 15 * 60)  # logins from one device, any email
+SIGNUPS_PER_DEVICE = (10, 60 * 60)  # new accounts from one device
 
-# the migrations folder (next to this file, so it works no matter where you run it from)
+# kept as names so tests and messages can use them
+MAX_FAILED_LOGINS = FAILED_LOGINS_PER_ACCOUNT[0]
+MAX_SIGNUPS = SIGNUPS_PER_DEVICE[0]
+
+MAX_REQUEST_SIZE_BYTES = 32 * 1024  # anything bigger gets turned away
+
+# hash of a random password nobody knows. Unknown emails get checked against it,
+# so a wrong email takes as long as a wrong password (no timing hints).
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(16), method="pbkdf2:sha256")
+
 MIGRATIONS_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
 
-# the migrations that match how the database looked before we used migrations
-REVISION_FIRST_TABLES = "0001_first_tables"  # just users and scans
-REVISION_TRIGGERS_AND_PRODUCTS = "0002_triggers_and_products"  # the midterm MVP tables
+# migrations that match databases made before we used migrations
+REVISION_FIRST_TABLES = "0001_first_tables"
+REVISION_TRIGGERS_AND_PRODUCTS = "0002_triggers_and_products"
 
-# handles database migrations (changing tables without starting the database over)
 migrate = Migrate()
-
-# groups all our routes under /api
 api_routes = Blueprint("api", __name__, url_prefix="/api")
 
 
+# ----- helpers -----
+
 def error_response(message, status_code):
-    """Sends back an error in the {"error": "..."} format the app expects."""
+    """Errors always look like {"error": "..."}."""
     return jsonify({"error": message}), status_code
 
 
 def read_email_and_password_from_request():
-    """Grabs the email and password from what the app sent."""
-    # silent=True means we get None instead of a crash if it isn't JSON
+    """Gets the email and password, and only accepts plain text."""
     request_body = request.get_json(silent=True) or {}
-    # clean up the email so "Sam@Example.com " and "sam@example.com" match
-    email = str(request_body.get("email", "")).strip().lower()
-    password = str(request_body.get("password", ""))
+    email = request_body.get("email")
+    password = request_body.get("password")
+    # a list or {"$ne": ""} instead of text becomes "" (no tricks)
+    email = email.strip().lower() if isinstance(email, str) else ""
+    password = password if isinstance(password, str) else ""
     return email, password
 
 
+def get_rate_limiter(name):
+    return current_app.extensions["safebite_rate_limiters"][name]
+
+
+def too_many_attempts_response(limiter, key):
+    minutes = max(1, round(limiter.seconds_until_unblocked(key) / 60))
+    return error_response(f"Too many tries. Wait {minutes} minute(s) and try again.", 429)
+
+
+def wants_cookie_login():
+    """The website asks for a cookie login; the phone app gets a token instead."""
+    request_body = request.get_json(silent=True) or {}
+    return request_body.get("use_cookie") is True
+
+
 def login_success_response(user, status_code=200):
-    """Makes a login token for the user and sends it back with their info."""
+    """Makes a signed login token.
+
+    Phone app: the token comes back in the response, and the phone keeps it in its
+    secure keychain. Website: the token goes in an httpOnly cookie instead, which
+    JavaScript can't read, so a malicious script on the page can't steal it.
+    """
     login_token = create_access_token(identity=str(user.id))
+    if wants_cookie_login():
+        response = jsonify({"user": user.to_dict()})
+        set_access_cookies(response, login_token)
+        return response, status_code
     return jsonify({"token": login_token, "user": user.to_dict()}), status_code
 
 
 def get_logged_in_user():
-    """Figures out who's logged in from the token they sent."""
+    """The user id comes from the signed token, never from what the app sends."""
     user_id = int(get_jwt_identity())
     return database.session.get(User, user_id)
 
 
 def login_required(route_function):
-    """Put this on any route that needs a login. It hands the route the logged-in user.
-
-    This used to be the same few lines copied at the top of every route,
-    so now it lives in one place.
-    """
+    """Blocks the route without a valid login, then hands it the user."""
     @wraps(route_function)
-    @jwt_required()  # blocks the request if there's no valid login token
+    @jwt_required()
     def route_with_user(*args, **kwargs):
         user = get_logged_in_user()
-        # the token is fine but the account is gone (like if it got deleted)
-        if user is None:
+        if user is None:  # valid token, deleted account
             return error_response("Account not found. Log in again.", 401)
         return route_function(user, *args, **kwargs)
 
@@ -100,13 +134,12 @@ def login_required(route_function):
 
 
 def get_trigger_names(user):
-    """Gets the list of things this user avoids, like ["milk", "garlic"]."""
+    """What this user avoids, like ["milk", "garlic"]."""
     user_triggers = Trigger.query.filter_by(user_id=user.id).order_by(Trigger.id).all()
     return [trigger.name for trigger in user_triggers]
 
 
 def build_profile_response(user):
-    """Sends back the user's triggers plus all the preset options."""
     return jsonify({
         "triggers": get_trigger_names(user),
         "catalog": matching.get_catalog_for_app(),
@@ -114,97 +147,136 @@ def build_profile_response(user):
 
 
 def build_scan_details(scan, product, trigger_names, lookup_status):
-    """Puts a scan, its product, and its verdict together for the app."""
+    """A scan + its product + a verdict worked out fresh from current triggers."""
     scan_details = scan.to_dict()
     scan_details["product"] = product.to_dict() if product is not None else None
-    # the verdict gets worked out fresh every time from the user's current triggers
     scan_details.update(matching.evaluate_product(product, trigger_names, lookup_status))
     return scan_details
 
 
-# ----- routes you can use without logging in -----
+# A note on SQL injection: every query below goes through SQLAlchemy
+# (filter_by, get, add). It sends user input to the database as data, separate
+# from the SQL, so input like ' OR 1=1 -- is just text. Never build SQL with
+# f-strings or +. test_security.py fails if anyone tries.
+
+
+# ----- routes anyone can use -----
 
 @api_routes.get("/health")
 def health_check():
-    """Just says the server is running."""
     return jsonify({"status": "ok"})
 
 
 @api_routes.post("/register")
 def register():
-    """Creates a new account and logs them in."""
+    """Makes an account and logs them in."""
     email, password = read_email_and_password_from_request()
 
-    # the app checks these too, but we double check here
-    if not EMAIL_FORMAT_PATTERN.match(email):
+    # stop one device from mass-making accounts
+    signup_limiter = get_rate_limiter("signups")
+    signup_key = request.remote_addr
+    if signup_limiter.is_blocked(signup_key):
+        return too_many_attempts_response(signup_limiter, signup_key)
+
+    # the app checks these too, but never trust the app
+    if not security.is_valid_email(email):
         return error_response("Enter a valid email address.", 400)
-
-    if len(password) < MIN_PASSWORD_LENGTH:
+    if len(password) < security.MIN_PASSWORD_LENGTH:
         return error_response(
-            f"Password must be at least {MIN_PASSWORD_LENGTH} characters.", 400
+            f"Password must be at least {security.MIN_PASSWORD_LENGTH} characters.", 400
         )
-
-    # make sure the email isn't already taken
-    existing_user = User.query.filter_by(email=email).first()
-    if existing_user is not None:
+    if len(password) > security.MAX_PASSWORD_LENGTH:
         return error_response(
-            "An account with that email already exists. Log in instead.", 409
+            f"Password can be at most {security.MAX_PASSWORD_LENGTH} characters.", 400
         )
+    if security.is_common_password(password):
+        return error_response("That password is too common. Pick something harder to guess.", 400)
 
-    # save the new user (only the password hash gets stored)
+    if User.query.filter_by(email=email).first() is not None:
+        return error_response("An account with that email already exists. Log in instead.", 409)
+
     new_user = User(email=email)
-    new_user.set_password(password)
+    new_user.set_password(password)  # only the hash gets saved
     database.session.add(new_user)
-    database.session.commit()
+    try:
+        database.session.commit()
+    except IntegrityError:  # same email signed up at the same instant
+        database.session.rollback()
+        return error_response("An account with that email already exists. Log in instead.", 409)
 
+    signup_limiter.record_attempt(signup_key)
     return login_success_response(new_user, status_code=201)
 
 
 @api_routes.post("/login")
 def login():
-    """Checks the email and password and logs them in if they match."""
+    """Logs in if the email and password match."""
     email, password = read_email_and_password_from_request()
+
+    # two limits: wrong guesses on one account, and total tries from one device
+    # (the second stops trying one password against lots of emails)
+    account_limiter = get_rate_limiter("failed_logins")
+    device_limiter = get_rate_limiter("logins_per_device")
+    account_key = f"{request.remote_addr}|{email}"
+    device_key = request.remote_addr
+    for limiter, key in [(account_limiter, account_key), (device_limiter, device_key)]:
+        if limiter.is_blocked(key):
+            return too_many_attempts_response(limiter, key)
+    device_limiter.record_attempt(device_key)
+
     user = User.query.filter_by(email=email).first()
 
-    # same message either way, so nobody can use this to find out who has an account
-    if user is None or not user.check_password(password):
+    if user is None:
+        check_password_hash(DUMMY_PASSWORD_HASH, password)  # same timing as a real check
+        password_is_right = False
+    else:
+        password_is_right = user.check_password(password)
+
+    # same message for wrong email and wrong password (no hints about who has an account)
+    if not password_is_right:
+        account_limiter.record_attempt(account_key)
         return error_response("Email or password is incorrect.", 401)
 
+    account_limiter.reset(account_key)
     return login_success_response(user)
 
 
-# ----- routes that need you to be logged in -----
-# @login_required makes sure there's a valid login and passes in the user
+@api_routes.post("/logout")
+def logout():
+    """Website only: deletes the login cookie. (The phone just forgets its token.)"""
+    response = jsonify({"message": "Logged out."})
+    unset_jwt_cookies(response)
+    return response
+
+
+# ----- routes that need a login -----
+# every query here is filtered by user.id, so you only ever see your own data
 
 @api_routes.get("/me")
 @login_required
 def get_current_user(user):
-    """Sends back who's logged in. The app uses this to check a saved login."""
+    """The app uses this to check a saved login still works."""
     return jsonify({"user": user.to_dict()})
 
 
 @api_routes.post("/scans")
 @login_required
 def save_scan(user):
-    """Looks up a scanned barcode, checks it against the user's triggers, and saves it."""
+    """Looks up a barcode, checks it against your triggers, and saves it."""
     request_body = request.get_json(silent=True) or {}
-    barcode = str(request_body.get("barcode", "")).strip()
-
-    # barcode type is optional, so save None if it's empty
-    barcode_type = str(request_body.get("barcode_type", "")).strip()
-    barcode_type = barcode_type[:MAX_BARCODE_TYPE_LENGTH] or None
+    barcode = request_body.get("barcode")
+    barcode = barcode.strip() if isinstance(barcode, str) else ""
+    barcode_type = security.clean_barcode_type(request_body.get("barcode_type"))
 
     if not barcode:
         return error_response("No barcode was sent.", 400)
+    # numbers only: it goes into the database and into a web address
+    if not security.is_valid_barcode(barcode):
+        return error_response("Barcodes are 6 to 14 numbers long.", 400)
 
-    if len(barcode) > MAX_BARCODE_LENGTH:
-        return error_response("That barcode is too long to save.", 400)
-
-    # get the product info (None means Open Food Facts couldn't be reached)
-    product = get_product(barcode)
+    product = get_product(barcode)  # None = Open Food Facts didn't answer
     lookup_status = matching.LOOKUP_OK if product is not None else matching.LOOKUP_FAILED
 
-    # save the scan under whoever's logged in
     new_scan = Scan(user_id=user.id, barcode=barcode, barcode_type=barcode_type)
     database.session.add(new_scan)
     database.session.commit()
@@ -216,20 +288,19 @@ def save_scan(user):
 @api_routes.get("/scans")
 @login_required
 def list_recent_scans(user):
-    """Sends back the user's most recent scans with verdicts, newest first."""
+    """Your recent scans with fresh verdicts, newest first."""
     recent_scans = (
-        Scan.query.filter_by(user_id=user.id)  # only this user's scans
-        .order_by(Scan.scanned_at.desc(), Scan.id.desc())  # newest first
+        Scan.query.filter_by(user_id=user.id)
+        .order_by(Scan.scanned_at.desc(), Scan.id.desc())
         .limit(RECENT_SCANS_LIMIT)
         .all()
     )
 
-    # grab all the saved products for these scans in one go
+    # load all their products in one query
     scanned_barcodes = {scan.barcode for scan in recent_scans}
     saved_products = Product.query.filter(Product.barcode.in_(scanned_barcodes)).all()
     products_by_barcode = {product.barcode: product for product in saved_products}
 
-    # add the product and verdict to each scan
     trigger_names = get_trigger_names(user)
     scan_list = []
     for scan in recent_scans:
@@ -243,26 +314,25 @@ def list_recent_scans(user):
 @api_routes.get("/profile")
 @login_required
 def get_profile(user):
-    """Sends back the user's triggers and the preset options."""
     return build_profile_response(user)
 
 
 @api_routes.put("/profile")
 @login_required
 def update_profile(user):
-    """Replaces the user's whole trigger list with the one the app sent."""
+    """Replaces your trigger list with the one sent."""
     request_body = request.get_json(silent=True) or {}
     requested_triggers = request_body.get("triggers")
     if not isinstance(requested_triggers, list):
         return error_response("Send your triggers as a list.", 400)
 
-    # clean up each name and skip duplicates
     cleaned_trigger_names = []
     for raw_name in requested_triggers:
-        cleaned_name = matching.clean_trigger_name(raw_name)
+        cleaned_name = matching.clean_trigger_name(raw_name)  # letters, numbers, spaces, - and ' only
         if cleaned_name is None:
+            # don't echo their input back, it could be anything
             return error_response(
-                f'"{raw_name}" can\'t be added. Use letters, numbers, spaces, '
+                "One of those can't be added. Use letters, numbers, spaces, "
                 f"or hyphens, {matching.MIN_CUSTOM_TRIGGER_LENGTH}-"
                 f"{matching.MAX_CUSTOM_TRIGGER_LENGTH} characters long.",
                 400,
@@ -271,11 +341,8 @@ def update_profile(user):
             cleaned_trigger_names.append(cleaned_name)
 
     if len(cleaned_trigger_names) > matching.MAX_TRIGGERS_PER_USER:
-        return error_response(
-            f"You can add up to {matching.MAX_TRIGGERS_PER_USER} triggers.", 400
-        )
+        return error_response(f"You can add up to {matching.MAX_TRIGGERS_PER_USER} triggers.", 400)
 
-    # delete the old list and save the new one
     Trigger.query.filter_by(user_id=user.id).delete()
     for trigger_name in cleaned_trigger_names:
         database.session.add(Trigger(user_id=user.id, name=trigger_name))
@@ -287,7 +354,11 @@ def update_profile(user):
 @api_routes.get("/products/<barcode>/swaps")
 @login_required
 def find_safer_swaps(user, barcode):
-    """Finds similar products that are Safe for this user (like other chocolate spreads)."""
+    """Similar products that come back Safe for you."""
+    # URL parts are user input too
+    if not security.is_valid_barcode(barcode):
+        return error_response("Barcodes are 6 to 14 numbers long.", 400)
+
     trigger_names = get_trigger_names(user)
     if not trigger_names:
         return jsonify({
@@ -299,7 +370,6 @@ def find_safer_swaps(user, barcode):
     if product is None:
         return error_response("Couldn't reach the food database. Try again in a minute.", 503)
 
-    # we need to know what kind of product it is to find similar ones
     category_names = product.category_names or []
     if not product.was_found or not category_names:
         return jsonify({
@@ -308,24 +378,19 @@ def find_safer_swaps(user, barcode):
         })
 
     swaps = []
-    # start with the most specific category, then try one step more general
+    # most specific category first, then one step broader
     for category_name in reversed(category_names[-MAX_SWAP_CATEGORIES_TO_TRY:]):
         try:
-            similar_products = food_lookup.search_similar_products(
-                category_name, exclude_barcode=barcode
-            )
+            similar_products = food_lookup.search_similar_products(category_name, exclude_barcode=barcode)
         except food_lookup.FoodLookupError:
             return error_response("Couldn't reach the food database. Try again in a minute.", 503)
 
-        # keep the ones that come back Safe with this user's triggers
         for similar_product in similar_products:
             result = matching.evaluate_product(similar_product, trigger_names)
             if result["verdict"] == matching.VERDICT_SAFE:
                 swaps.append(similar_product.to_dict())
             if len(swaps) == MAX_SWAPS:
                 break
-
-        # found some, so no need to search again
         if swaps:
             break
 
@@ -333,14 +398,10 @@ def find_safer_swaps(user, barcode):
     return jsonify({"swaps": swaps, "message": message})
 
 
-# ----- setting up the app -----
+# ----- app setup -----
 
 def use_psycopg2_driver(database_url):
-    """Tells SQLAlchemy to use the psycopg2 driver for PostgreSQL.
-
-    Newer SQLAlchemy versions look for a different driver by default and crash
-    without this. Anything that isn't PostgreSQL (like SQLite) is left alone.
-    """
+    """Newer SQLAlchemy needs the PostgreSQL driver spelled out."""
     for plain_prefix in ("postgresql://", "postgres://"):
         if database_url.startswith(plain_prefix):
             return "postgresql+psycopg2://" + database_url[len(plain_prefix):]
@@ -348,22 +409,36 @@ def use_psycopg2_driver(database_url):
 
 
 def create_app(config_overrides=None):
-    """Sets up the Flask app. The tests pass in config_overrides to use a test database."""
+    """Builds the app. Tests pass config_overrides for a throwaway database."""
     flask_app = Flask(__name__)
 
-    # where the database is (from .env, or a local "safebite" database)
+    # secrets come from .env only. No fallbacks: a default in the code is on GitHub for anyone to see
     flask_app.config["SQLALCHEMY_DATABASE_URI"] = os.environ.get(
-        "DATABASE_URL", "postgresql://localhost/safebite"
+        "DATABASE_URL", "postgresql://localhost/safebite"  # no password in this one, so it's fine
     )
-
-    # the secret key that signs login tokens (the real one goes in .env)
-    flask_app.config["JWT_SECRET_KEY"] = os.environ.get(
-        "JWT_SECRET_KEY", "dev-only-secret-change-me-before-any-real-deployment"
-    )
+    flask_app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "")
     flask_app.config["JWT_ACCESS_TOKEN_EXPIRES"] = LOGIN_TOKEN_LIFETIME
+    # only accept tokens signed one way (blocks "alg: none" and similar tricks)
+    flask_app.config["JWT_ALGORITHM"] = "HS256"
+    flask_app.config["JWT_DECODE_ALGORITHMS"] = ["HS256"]
+
+    # logins come in two ways: a header (phone app) or a cookie (website)
+    flask_app.config["JWT_TOKEN_LOCATION"] = ["headers", "cookies"]
+    flask_app.config["JWT_ACCESS_COOKIE_PATH"] = "/api/"  # only sent to the API
+    flask_app.config["JWT_COOKIE_SAMESITE"] = "Strict"  # never sent from other sites
+    flask_app.config["JWT_SESSION_COOKIE"] = False  # lasts 7 days, like the phone login
+    # cookie logins need a matching X-CSRF-TOKEN header on anything that changes data,
+    # so another site can't secretly make your browser send requests (CSRF)
+    flask_app.config["JWT_COOKIE_CSRF_PROTECT"] = True
+    # https-only cookies. Off for local http testing; turn on in .env once hosted on https
+    flask_app.config["JWT_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "false").lower() == "true"
+    flask_app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_SIZE_BYTES
 
     if config_overrides:
         flask_app.config.update(config_overrides)
+
+    # refuse to start with a missing, short, or placeholder secret key
+    security.check_secret_key(flask_app.config["JWT_SECRET_KEY"])
 
     flask_app.config["SQLALCHEMY_DATABASE_URI"] = use_psycopg2_driver(
         flask_app.config["SQLALCHEMY_DATABASE_URI"]
@@ -372,7 +447,7 @@ def create_app(config_overrides=None):
     database.init_app(flask_app)
     token_manager = JWTManager(flask_app)
 
-    # these make login token errors use our {"error": ...} format too
+    # login errors in our {"error": ...} format
     @token_manager.unauthorized_loader
     def handle_missing_token(reason):
         return error_response("You need to log in first.", 401)
@@ -387,37 +462,62 @@ def create_app(config_overrides=None):
 
     flask_app.register_blueprint(api_routes)
 
-    # hook up migrations (the files that build and change the tables)
-    # render_as_batch lets migrations change columns on SQLite too (used by the tests)
+    # fresh rate limiters per app (so each test starts clean)
+    flask_app.extensions["safebite_rate_limiters"] = {
+        "failed_logins": security.RateLimiter(*FAILED_LOGINS_PER_ACCOUNT),
+        "logins_per_device": security.RateLimiter(*LOGINS_PER_DEVICE),
+        "signups": security.RateLimiter(*SIGNUPS_PER_DEVICE),
+    }
+
+    flask_app.after_request(security.add_security_headers)
+
+    # 404s, "too big", etc. come back as JSON
+    @flask_app.errorhandler(HTTPException)
+    def handle_http_error(http_error):
+        return error_response(http_error.description, http_error.code)
+
+    # crashes: full details go to the Terminal, the app only gets a plain message
+    # (details could show code, file paths, or database info)
+    @flask_app.errorhandler(Exception)
+    def handle_crash(crash):
+        logging.getLogger(__name__).exception("Something crashed")
+        database.session.rollback()
+        return error_response("Something went wrong on our end. Try again.", 500)
+
+    # render_as_batch lets migrations change columns on SQLite (used by tests)
     migrate.init_app(flask_app, database, directory=MIGRATIONS_FOLDER, render_as_batch=True)
 
     return flask_app
 
 
 def prepare_database(flask_app):
-    """Gets the database up to date by running any migrations that haven't run yet."""
+    """Runs any migrations that haven't run yet."""
     with flask_app.app_context():
         existing_tables = set(inspect(database.engine).get_table_names())
 
-        # databases made before we used migrations don't know which ones already
-        # happened, so mark the ones that match the tables that are already there
+        # old databases (from before migrations) get marked with what they already have
         if "alembic_version" not in existing_tables:
             if {"triggers", "products"} <= existing_tables:
                 stamp(revision=REVISION_TRIGGERS_AND_PRODUCTS)
             elif "users" in existing_tables:
                 stamp(revision=REVISION_FIRST_TABLES)
 
-        # run whatever's left (on a brand new database, that's all of them)
         upgrade()
 
 
-# only runs when you start this file with "python app.py"
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", DEFAULT_PORT))
-
     flask_app = create_app()
-    prepare_database(flask_app)
 
-    # 0.0.0.0 lets your phone connect over Wi-Fi, not just the laptop
-    # debug=True restarts the server when you save a file
-    flask_app.run(host="0.0.0.0", port=port, debug=True)
+    # optional: migrations use a powerful database account, the app uses a limited one
+    # (so even an injected DROP TABLE can't work). See SECURITY.md.
+    migration_database_url = os.environ.get("MIGRATION_DATABASE_URL")
+    if migration_database_url:
+        prepare_database(create_app({"SQLALCHEMY_DATABASE_URI": migration_database_url}))
+    else:
+        prepare_database(flask_app)
+
+    # 0.0.0.0 = your phone can reach it over Wi-Fi.
+    # Debugger OFF: it lets anyone on the network run code on your laptop.
+    # use_reloader still restarts the server when you save a file.
+    flask_app.run(host="0.0.0.0", port=port, debug=False, use_reloader=True)

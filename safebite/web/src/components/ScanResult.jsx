@@ -4,7 +4,7 @@ import { useState } from "react";
 import { getSwaps } from "../api";
 import VerdictBadge, { VERDICT_NAMES } from "./VerdictBadge";
 
-export default function ScanResult({ scan, token, onScanAnother, onCheckSwap, goToProfile }) {
+export default function ScanResult({ scan, onScanAnother, onCheckSwap, goToProfile }) {
   const product = scan.product;
   const [swaps, setSwaps] = useState(null); // null = haven't looked yet
   const [swapMessage, setSwapMessage] = useState("");
@@ -12,7 +12,7 @@ export default function ScanResult({ scan, token, onScanAnother, onCheckSwap, go
   async function findSwaps() {
     setSwapMessage("Looking…");
     try {
-      const data = await getSwaps(token, scan.barcode);
+      const data = await getSwaps(scan.barcode);
       setSwaps(data.swaps);
       setSwapMessage(data.message);
     } catch (err) {

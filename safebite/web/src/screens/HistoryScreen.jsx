@@ -5,16 +5,16 @@ import { useEffect, useState } from "react";
 import { getScans } from "../api";
 import VerdictBadge from "../components/VerdictBadge";
 
-export default function HistoryScreen({ token }) {
+export default function HistoryScreen() {
   const [scans, setScans] = useState(null); // null = still loading
   const [openId, setOpenId] = useState(null); // which scan is opened up
   const [error, setError] = useState("");
 
   useEffect(() => {
-    getScans(token)
+    getScans()
       .then((data) => setScans(data.scans))
       .catch((err) => setError(err.message));
-  }, [token]);
+  }, []);
 
   if (error) return <p className="error screen">{error}</p>;
   if (!scans) return <p className="loading">Loading…</p>;

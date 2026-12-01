@@ -5,7 +5,7 @@ import { checkBarcode } from "../api";
 import Camera from "../components/Camera";
 import ScanResult from "../components/ScanResult";
 
-export default function ScanScreen({ token, goToProfile }) {
+export default function ScanScreen({ goToProfile }) {
   const [cameraOn, setCameraOn] = useState(false);
   const [typed, setTyped] = useState("");
   const [checking, setChecking] = useState(false);
@@ -17,7 +17,7 @@ export default function ScanScreen({ token, goToProfile }) {
     setChecking(true);
     setError("");
     try {
-      const data = await checkBarcode(token, barcode, type);
+      const data = await checkBarcode(barcode, type);
       setScan(data.scan);
     } catch (err) {
       setError(err.message);
@@ -35,7 +35,6 @@ export default function ScanScreen({ token, goToProfile }) {
       <div className="screen">
         <ScanResult
           scan={scan}
-          token={token}
           goToProfile={goToProfile}
           onCheckSwap={(barcode) => check(barcode, "swap")}
           onScanAnother={() => {

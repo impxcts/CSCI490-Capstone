@@ -4,24 +4,24 @@
 import { useEffect, useState } from "react";
 import { getProfile, saveProfile } from "../api";
 
-export default function ProfileScreen({ token, user, onLogOut }) {
+export default function ProfileScreen({ user, onLogOut }) {
   const [groups, setGroups] = useState([]); // the preset options (allergens, sugars, IBD)
   const [triggers, setTriggers] = useState([]); // what you avoid, like ["milk", "garlic"]
   const [newTrigger, setNewTrigger] = useState("");
   const [status, setStatus] = useState("");
 
   useEffect(() => {
-    getProfile(token).then((data) => {
+    getProfile().then((data) => {
       setGroups(data.catalog);
       setTriggers(data.triggers);
     });
-  }, [token]);
+  }, []);
 
   async function save(newList) {
     setTriggers(newList); // update the screen right away
     setStatus("Saving…");
     try {
-      const data = await saveProfile(token, newList);
+      const data = await saveProfile(newList);
       setTriggers(data.triggers);
       setStatus("Saved");
     } catch (err) {
