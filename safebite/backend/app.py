@@ -8,6 +8,7 @@ Security rules live in security.py. Secrets live in .env (never in code).
 import logging
 import os
 import secrets
+from http import HTTPStatus
 from datetime import timedelta
 from functools import wraps
 
@@ -350,7 +351,42 @@ def update_profile(user):
 
     return build_profile_response(user)
 
+# -- deleting account --
+def check_password_or_block(user, password):
+    """Returns an error response if they can't delete right now, or None if the password is right."""
+    limiter = get_rate_limiter("failed_logins")
+    key = f"{request.remote_addr}|{user.email}"
+    #too many wrong guesses already, so make them wait
+    if limiter.is_blocked(key):
+        return too_many_attempts_response(limiter, key)
 
+    if user.check_password(password):
+        return None
+
+    #wrong password: count it, and say so (403, so the apps don't log you out over a typo)
+    limiter.record_attempt(key)
+    return error_response("That password isn't right, so nothing was deleted.", HTTPStatus.FORBIDDEN)
+
+def delete_everything_for(user):
+    """Removes the user's triggers, scans, and account in one save."""
+    Trigger.query.filter_by(user_id=user.id).delete()
+    database.session.delete(user) #scans go with it (cascade in models.py)
+    database.session.commit()
+
+@api_routes.delete("/account")
+@login_required
+def delete_account(user):
+    """Deletes your account and everything tied to it. Needs your password to confirm."""
+    _, password = read_email_and_password_from_request()
+
+    problem = check_password_or_block(user, password)
+    if problem:
+        return problem
+    delete_everything_for(user)
+
+    response = jsonify({"message": "Your account and all your data were deleted."})
+    unset_jwt_cookies(response)
+    return response
 @api_routes.get("/products/<barcode>/swaps")
 @login_required
 def find_safer_swaps(user, barcode):

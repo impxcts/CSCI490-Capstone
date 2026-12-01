@@ -60,6 +60,11 @@ export default function ProfileScreen({ session, onSessionExpired, onLogout }) {
   const [customTriggerInput, setCustomTriggerInput] = useState("");
   const [customTriggerError, setCustomTriggerError] = useState("");
 
+  //deleting your account [ asks for passwords first ]
+  const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleteErrorMessage, setDeleteErrorMessage] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
   // the last list that saved, so we can go back to it if a save fails
   const lastSavedTriggersRef = useRef([]);
 
@@ -169,6 +174,34 @@ export default function ProfileScreen({ session, onSessionExpired, onLogout }) {
     saveTriggers([...selectedTriggers, cleanedName]);
   }
 
+  // when "Delete Forever" is tapped: check the password with the backend, then log them out
+  async function deleteAccount(){
+    if(!deletePassword) {
+      setDeleteErrorMessage("Type your password to confirm.");
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteErrorMessage("");
+    try {
+      await api.deleteAccount(session.loginToken, deletePassword);
+      onLogout(); //the accounts gone, so forget the login and go back to start
+
+    } catch (requestError) {
+      if (requestError.statusCode === UNAUTHORIZED_STATUS) {
+        onSessionExpired();
+        return;
+
+      }
+      //incorrect password (or server's unreachable): nothing was deleted
+      setDeleteErrorMessage(requestError.message);
+      setIsDeleting(false);
+    }
+  }
+  function cancelDelete() {
+    setIsConfirmingDelete(false);
+    setDeletePassword("");
+    setDeleteErrorMessage("");
+  }
   // the little status line under the title
   const triggerCount = selectedTriggers.length;
   const triggerCountText =
@@ -300,6 +333,48 @@ export default function ProfileScreen({ session, onSessionExpired, onLogout }) {
               <Ionicons name="log-out-outline" size={18} color={colors.errorText} />
               <Text style={styles.logoutText}>Log out</Text>
             </Pressable>
+
+            {/* delete account: one tap opens the confirm box, it never deletes right away */}
+            {isConfirmingDelete ? (
+              <View style={styles.deleteBox}>
+                <Text style={styles.deleteWarning}>
+                  This deletes your account, your profile, and your scan history for good.
+                  Type your password to confirm.
+                </Text>
+                <TextInput
+                  style={styles.addInput}
+                  value={deletePassword}
+                  onChangeText={setDeletePassword}
+                  placeholder="Your password"
+                  placeholderTextColor={colors.textSecondary}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!isDeleting}
+                  accessibilityLabel="Password to confirm deleting your account"
+                />
+                {deleteErrorMessage ? (
+                  <Text style={styles.inlineErrorText}>{deleteErrorMessage}</Text>
+                ) : null}
+                <View style={styles.deleteButtonRow}>
+                  <Pressable style={styles.cancelButton} onPress={cancelDelete} disabled={isDeleting} accessibilityRole="button">
+                    <Text style={styles.cancelButtonText}>Cancel</Text>
+                  </Pressable>
+                  <Pressable style={styles.deleteForeverButton} onPress={deleteAccount} disabled={isDeleting} accessibilityRole="button">
+                    {isDeleting ? (
+                      <ActivityIndicator color={colors.surfaceWhite} />
+                    ) : (
+                      <Text style={styles.deleteForeverText}>Delete forever</Text>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <Pressable style={styles.logoutButton} onPress={() => setIsConfirmingDelete(true)} accessibilityRole="button">
+                <Ionicons name="trash-outline" size={18} color={colors.errorText} />
+                <Text style={styles.logoutText}>Delete account</Text>
+              </Pressable>
+            )}
           </View>
 
           {/* about */}
@@ -487,6 +562,20 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600",
   },
+  //delete account
+  deleteBox: { marginTop: 12, padding: 12, gap: 10, borderRadius: 12, backgroundColor: colors.errorBackground },
+  deleteWarning: { color: colors.errorText, fontSize: 14, lineHeight: 20 },
+  deleteButtonRow: { flexDirection: "row", gap: 8 },
+  cancelButton: {
+    flex: 1, alignItems: "center", paddingVertical: 12, borderRadius: 10,
+    borderWidth: 1.5, borderColor: colors.borderLight, backgroundColor: colors.surfaceWhite,
+  },
+  cancelButtonText: { color: colors.textPrimary, fontSize: 15, fontWeight: "600" },
+  deleteForeverButton: {
+    flex: 1, alignItems: "center", paddingVertical: 12, borderRadius: 10, backgroundColor: colors.errorText,
+    
+  },
+  deleteForeverText: { color: colors.surfaceWhite, fontSize: 15, fontWeight: "700" },
   aboutText: {
     fontSize: 13,
     lineHeight: 19,

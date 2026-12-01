@@ -98,4 +98,8 @@ export const api = {
   // find similar products that are safe for this user -> { swaps, message }
   getSaferSwaps: (loginToken, barcode) =>
     sendRequest(`/api/products/${encodeURIComponent(barcode)}/swaps`, { loginToken }),
+
+  //delete the account and all its data -> {message}. Needs password to confirm
+  deleteAccount: (loginToken, password) =>
+    sendRequest("/api/accoutn", { method: "DELETE", loginToken, requestBody: { password } }),
 };

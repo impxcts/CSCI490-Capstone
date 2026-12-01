@@ -64,5 +64,7 @@ export const getProfile = () => request("/api/profile");
 
 export const saveProfile = (triggers) => request("/api/profile", { method: "PUT", body: { triggers } });
 
+//deletes your account and everything in it. Flask checks the password first. 
+export const deleteAccount = (password) => request("/api/account")
 // encodeURIComponent so nothing weird can sneak into the URL (Flask checks it too)
 export const getSwaps = (barcode) => request(`/api/products/${encodeURIComponent(barcode)}/swaps`);

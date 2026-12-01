@@ -420,6 +420,55 @@ def test_phone_app_logins_still_use_tokens(client):
     assert "token" in response.get_json()
     assert not any(h.startswith("access_token_cookie=") for h in response.headers.getlist("Set-Cookie"))
 
+# ----- deleting your account -----
+
+def test_deleting_your_account_removes_all_your_data(client, flask_app):
+    token = sign_up(client).get_json()["token"]
+    client.put("/api/profile", json={"triggers": ["milk", "garlic"]}, headers=auth_header(token))
+    client.post("/api/scans", json={"barcode": "012345678905"}, headers=auth_header(token))
+
+    # someone else's data should be left alone
+    other_token = sign_up(client, email="other@example.com").get_json()["token"]
+    client.put("/api/profile", json={"triggers": ["eggs"]}, headers=auth_header(other_token))
+
+    response = client.delete("/api/account", json={"password": PASSWORD}, headers=auth_header(token))
+    assert response.status_code == 200
+
+    with flask_app.app_context():
+        assert User.query.filter_by(email=EMAIL).count() == 0
+        assert Scan.query.count() == 0
+        assert [t.name for t in Trigger.query.all()] == ["eggs"]
+
+    # the old login doesn't work anymore, and the email can't log in
+    assert client.get("/api/me", headers=auth_header(token)).status_code == 401
+    assert log_in(client).status_code == 401
+
+
+def test_deleting_needs_the_right_password(client, flask_app):
+    token = sign_up(client).get_json()["token"]
+    for wrong in ["wrongpassword", "", "' OR '1'='1"]:
+        response = client.delete("/api/account", json={"password": wrong}, headers=auth_header(token))
+        assert response.status_code == 403
+    assert count_users(flask_app) == 1
+
+
+def test_deleting_needs_a_login(client):
+    assert client.delete("/api/account", json={"password": PASSWORD}).status_code == 401
+
+
+def test_website_delete_needs_csrf_and_logs_you_out(client, flask_app):
+    cookie_sign_up(client)
+    # forged request: cookie but no CSRF token
+    assert client.delete("/api/account", json={"password": PASSWORD}).status_code == 401
+    assert count_users(flask_app) == 1
+
+    csrf_token = client.get_cookie("csrf_access_token").value
+    response = client.delete(
+        "/api/account", json={"password": PASSWORD}, headers={"X-CSRF-TOKEN": csrf_token}
+    )
+    assert response.status_code == 200
+    assert count_users(flask_app) == 0
+    assert client.get("/api/me").status_code == 401
 
 # ----- keeping secrets out of the code -----
 
